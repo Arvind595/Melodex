@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Melodex</title>
+    <meta
+      name="description"
+      content="Search MusicBrainz for songs, albums and artists, keep a collection of the music you love, and open it in Spotify, YouTube Music and more."
+    />
+    <meta name="theme-color" content="#eceef2" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <script>
+      // Apply the saved theme before the app loads, so dark mode never flashes white.
+      try {
+        var s = JSON.parse(localStorage.getItem('melodex:settings') || '{}')
+        var dark =
+          s.theme === 'dark' ||
+          (s.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+        if (s.accent) document.documentElement.dataset.accent = s.accent
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
