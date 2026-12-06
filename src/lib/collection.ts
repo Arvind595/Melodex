@@ -49,7 +49,12 @@ export async function saveEntity(
     const item = {
       ...mergeEntity(existing, stripTransient(entity)),
       key,
-      tags: existing?.tags ?? [...new Set((init.tags ?? []).map(normalizeTag).filter(Boolean))],
+      tags: [
+        ...new Set([
+          ...(existing?.tags ?? []),
+          ...(init.tags ?? []).map(normalizeTag).filter(Boolean),
+        ]),
+      ],
       rating: existing?.rating ?? Math.max(0, Math.min(5, init.rating ?? 0)),
       notes: existing?.notes ?? init.notes ?? '',
       links: existing?.links ?? {},
@@ -67,9 +72,11 @@ export async function saveEntities(
   entities: MusicEntity[],
   init: { tags?: string[] } = {},
 ): Promise<string[]> {
-  const keys: string[] = []
-  for (const entity of entities) keys.push((await saveEntity(entity, init)).key)
-  return keys
+  return db.transaction('rw', db.items, async () => {
+    const keys = new Set<string>()
+    for (const entity of entities) keys.add((await saveEntity(entity, init)).key)
+    return [...keys]
+  })
 }
 
 export async function updateItem(
@@ -84,7 +91,19 @@ export async function updateItem(
 
 export interface RemovalSnapshot {
   items: CollectionItem[]
-  lists: MusicList[]
+  lists: ListRemoval[]
+}
+
+interface ListRemoval {
+  id: string
+  entries: Array<{ key: string; index: number }>
+}
+
+function removedEntries(list: MusicList, keys: Set<string>): ListRemoval {
+  return {
+    id: list.id,
+    entries: list.itemKeys.flatMap((key, index) => (keys.has(key) ? [{ key, index }] : [])),
+  }
 }
 
 /** Removes items (and their list entries). Returns what is needed to undo. */
@@ -102,14 +121,26 @@ export async function removeItems(keys: string[]): Promise<RemovalSnapshot> {
         updatedAt: now,
       })),
     )
-    return { items, lists }
+    return { items, lists: lists.map((list) => removedEntries(list, keySet)) }
   })
 }
 
 export async function restoreSnapshot(snapshot: RemovalSnapshot): Promise<void> {
   await db.transaction('rw', db.items, db.lists, async () => {
-    await db.items.bulkPut(snapshot.items)
-    await db.lists.bulkPut(snapshot.lists)
+    const currentItems = await db.items.bulkGet(snapshot.items.map((item) => item.key))
+    await db.items.bulkPut(snapshot.items.filter((_, index) => !currentItems[index]))
+    for (const removal of snapshot.lists) {
+      const list = await db.lists.get(removal.id)
+      if (!list) continue
+      const members = await db.items.bulkGet(removal.entries.map((entry) => entry.key))
+      const itemKeys = [...list.itemKeys]
+      removal.entries.forEach(({ key, index }, entryIndex) => {
+        if (members[entryIndex] && !itemKeys.includes(key)) itemKeys.splice(index, 0, key)
+      })
+      if (itemKeys.length !== list.itemKeys.length) {
+        await db.lists.update(list.id, { itemKeys, updatedAt: Date.now() })
+      }
+    }
   })
 }
 
@@ -267,7 +298,7 @@ export async function addToList(id: string, keys: string[]): Promise<number> {
     const list = await db.lists.get(id)
     if (!list) return 0
     const existing = new Set(list.itemKeys)
-    const fresh = keys.filter((k) => !existing.has(k))
+    const fresh = [...new Set(keys)].filter((k) => !existing.has(k))
     if (fresh.length) {
       await db.lists.update(id, { itemKeys: [...list.itemKeys, ...fresh], updatedAt: Date.now() })
     }
@@ -275,15 +306,21 @@ export async function addToList(id: string, keys: string[]): Promise<number> {
   })
 }
 
-export async function removeFromList(id: string, keys: string[]): Promise<void> {
+export async function removeFromList(
+  id: string,
+  keys: string[],
+): Promise<RemovalSnapshot | undefined> {
   const drop = new Set(keys)
-  await db.transaction('rw', db.lists, async () => {
+  return db.transaction('rw', db.lists, async () => {
     const list = await db.lists.get(id)
     if (!list) return
+    const removal = removedEntries(list, drop)
+    if (!removal.entries.length) return
     await db.lists.update(id, {
       itemKeys: list.itemKeys.filter((k) => !drop.has(k)),
       updatedAt: Date.now(),
     })
+    return { items: [], lists: [removal] }
   })
 }
 

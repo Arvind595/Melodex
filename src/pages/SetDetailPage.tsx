@@ -25,6 +25,7 @@ import {
   moveInList,
   removeFromList,
   restoreList,
+  restoreSnapshot,
   updateList,
 } from '../lib/collection'
 import { formatTotalDuration, plural } from '../lib/format'
@@ -286,11 +287,12 @@ export function SetDetailPage() {
                     id: 'remove-from-set',
                     label: 'Remove from this set',
                     icon: <ListX size={16} />,
-                    onSelect: () => {
-                      void removeFromList(list.id, [item.key])
+                    onSelect: async () => {
+                      const snapshot = await removeFromList(list.id, [item.key])
+                      if (!snapshot) return
                       toast({
                         message: `Removed “${item.title}” from “${list.name}”`,
-                        action: { label: 'Undo', onClick: () => void restoreList(list) },
+                        action: { label: 'Undo', onClick: () => void restoreSnapshot(snapshot) },
                       })
                     },
                   },

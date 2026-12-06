@@ -87,6 +87,13 @@ describe('parseImportText', () => {
       { raw: 'Yellow - Coldplay', title: 'Yellow', artist: 'Coldplay' },
     ])
   })
+
+  it('keeps full artist names when importing artists', () => {
+    expect(parseImportText('1. First Name - Second Name\n• Artist 4:20', 'artist-only')).toEqual([
+      { raw: '1. First Name - Second Name', title: 'First Name - Second Name' },
+      { raw: '• Artist 4:20', title: 'Artist 4:20' },
+    ])
+  })
 })
 
 describe('format', () => {

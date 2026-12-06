@@ -47,8 +47,16 @@ function strings(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
 }
 
-function num(v: unknown, fallback: number): number {
-  return typeof v === 'number' && Number.isFinite(v) ? v : fallback
+function optionalString(v: unknown): string | undefined {
+  return typeof v === 'string' ? v : undefined
+}
+
+function finiteNumber(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined
+}
+
+function timestamp(v: unknown): number | undefined {
+  return typeof v === 'number' && Math.abs(v) <= 8.64e15 ? v : undefined
 }
 
 /** Validates one item from a backup, filling defaults. Returns undefined if unusable. */
@@ -58,7 +66,8 @@ export function sanitizeItem(raw: unknown): CollectionItem | undefined {
   if (!ITEM_TYPES.includes(type)) return undefined
   if (typeof raw.mbid !== 'string' || !MBID.test(raw.mbid)) return undefined
   if (typeof raw.title !== 'string' || !raw.title.trim()) return undefined
-  const now = Date.now()
+  const mbid = raw.mbid.toLowerCase()
+  const addedAt = timestamp(raw.addedAt) ?? Date.now()
   const links: Record<string, string> = {}
   if (isRecord(raw.links)) {
     for (const [k, v] of Object.entries(raw.links))
@@ -73,11 +82,10 @@ export function sanitizeItem(raw: unknown): CollectionItem | undefined {
         .map((l) => ({ label: typeof l.label === 'string' ? l.label : '', url: l.url }))
     : []
   const base = {
-    ...raw,
-    type,
-    mbid: raw.mbid.toLowerCase(),
-    key: itemKey(type, raw.mbid.toLowerCase()),
+    mbid,
+    key: itemKey(type, mbid),
     title: raw.title.trim(),
+    disambiguation: optionalString(raw.disambiguation),
     genres: strings(raw.genres),
     tags: [
       ...new Set(
@@ -86,31 +94,75 @@ export function sanitizeItem(raw: unknown): CollectionItem | undefined {
           .filter(Boolean),
       ),
     ],
-    rating: Math.max(0, Math.min(5, Math.round(num(raw.rating, 0)))),
-    notes: typeof raw.notes === 'string' ? raw.notes : '',
+    rating: Math.max(0, Math.min(5, Math.round(finiteNumber(raw.rating) ?? 0))),
+    notes: optionalString(raw.notes) ?? '',
     links,
     customLinks,
-    addedAt: num(raw.addedAt, now),
-    updatedAt: num(raw.updatedAt, num(raw.addedAt, now)),
-  } as Record<string, unknown>
-  if (type !== 'artist') {
-    base.artistCredit = typeof raw.artistCredit === 'string' ? raw.artistCredit : ''
-    base.artists = Array.isArray(raw.artists)
+    addedAt,
+    updatedAt: timestamp(raw.updatedAt) ?? addedAt,
+    enrichedAt: timestamp(raw.enrichedAt),
+  }
+  if (type === 'artist') {
+    const lifeSpan = isRecord(raw.lifeSpan) ? raw.lifeSpan : undefined
+    return {
+      ...base,
+      type,
+      sortName: optionalString(raw.sortName),
+      artistType: optionalString(raw.artistType),
+      country: optionalString(raw.country),
+      area: optionalString(raw.area),
+      beginArea: optionalString(raw.beginArea),
+      imageUrl: optionalString(raw.imageUrl),
+      lifeSpan: lifeSpan && {
+        begin: optionalString(lifeSpan.begin),
+        end: optionalString(lifeSpan.end),
+        ended: typeof lifeSpan.ended === 'boolean' ? lifeSpan.ended : undefined,
+      },
+    }
+  }
+  const release = {
+    ...base,
+    artistCredit: optionalString(raw.artistCredit) ?? '',
+    artists: Array.isArray(raw.artists)
       ? raw.artists.filter(
           (a): a is { id: string; name: string } =>
             isRecord(a) && typeof a.id === 'string' && typeof a.name === 'string',
         )
-      : []
+      : [],
+    date: optionalString(raw.date),
+    releaseMbid: optionalString(raw.releaseMbid),
   }
-  if (type === 'release-group') base.secondaryTypes = strings(raw.secondaryTypes)
-  delete base.score
-  delete base.versions
-  delete base.versionIds
-  return base as unknown as CollectionItem
+  if (type === 'release-group') {
+    return {
+      ...release,
+      type,
+      primaryType: optionalString(raw.primaryType),
+      secondaryTypes: strings(raw.secondaryTypes),
+      releaseCount: finiteNumber(raw.releaseCount),
+    }
+  }
+  return {
+    ...release,
+    type,
+    album: optionalString(raw.album),
+    albumMbid: optionalString(raw.albumMbid),
+    albumType: optionalString(raw.albumType),
+    lengthMs: finiteNumber(raw.lengthMs),
+    isrcs: Array.isArray(raw.isrcs) ? strings(raw.isrcs) : undefined,
+    video: typeof raw.video === 'boolean' ? raw.video : undefined,
+  }
 }
 
 export function sanitizeList(raw: unknown): MusicList | undefined {
-  if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.name !== 'string') return undefined
+  if (
+    !isRecord(raw) ||
+    typeof raw.id !== 'string' ||
+    !raw.id.trim() ||
+    typeof raw.name !== 'string' ||
+    !Array.isArray(raw.itemKeys)
+  ) {
+    return undefined
+  }
   const now = Date.now()
   return {
     id: raw.id,
@@ -120,8 +172,8 @@ export function sanitizeList(raw: unknown): MusicList | undefined {
     color:
       typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color) ? raw.color : '#7048e8',
     itemKeys: [...new Set(strings(raw.itemKeys))],
-    createdAt: num(raw.createdAt, now),
-    updatedAt: num(raw.updatedAt, now),
+    createdAt: timestamp(raw.createdAt) ?? now,
+    updatedAt: timestamp(raw.updatedAt) ?? now,
   }
 }
 
@@ -138,17 +190,17 @@ export function parseBackup(text: string): ParseResult {
   if (!isRecord(data) || data.format !== BACKUP_FORMAT) {
     return { ok: false, error: 'This is not a Melodex backup file.' }
   }
-  if (typeof data.version !== 'number' || data.version > BACKUP_VERSION) {
+  if (typeof data.version === 'number' && data.version > BACKUP_VERSION) {
     return { ok: false, error: 'This backup was made by a newer version of Melodex.' }
   }
-  const rawItems = Array.isArray(data.items) ? data.items : []
-  const items = rawItems.map(sanitizeItem).filter((i): i is CollectionItem => !!i)
-  const lists = (Array.isArray(data.lists) ? data.lists : [])
-    .map(sanitizeList)
-    .filter((l): l is MusicList => !!l)
+  if (data.version !== BACKUP_VERSION || !Array.isArray(data.items) || !Array.isArray(data.lists)) {
+    return { ok: false, error: 'This backup is incomplete or has an invalid format.' }
+  }
+  const items = data.items.map(sanitizeItem).filter((i): i is CollectionItem => !!i)
+  const lists = data.lists.map(sanitizeList).filter((l): l is MusicList => !!l)
   return {
     ok: true,
-    skipped: rawItems.length - items.length,
+    skipped: data.items.length - items.length + data.lists.length - lists.length,
     backup: {
       format: BACKUP_FORMAT,
       version: data.version,
@@ -177,6 +229,9 @@ export async function importBackup(
   mode: 'merge' | 'replace',
   applySettings = false,
 ): Promise<ImportSummary> {
+  if (!Array.isArray(backup.items) || !Array.isArray(backup.lists)) {
+    throw new Error('This backup is incomplete or has an invalid format.')
+  }
   const summary: ImportSummary = { added: 0, updated: 0, unchanged: 0, lists: 0 }
   await db.transaction('rw', db.items, db.lists, async () => {
     if (mode === 'replace') {
@@ -278,7 +333,7 @@ export function toCsv(items: CollectionItem[]): string {
     i.tags.join('; '),
     i.genres.join('; '),
     i.notes,
-    new Date(i.addedAt).toISOString().slice(0, 10),
+    timestamp(i.addedAt) === undefined ? '' : new Date(i.addedAt).toISOString().split('T')[0],
     musicBrainzUrl(i.type, i.mbid),
   ])
   return [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n')

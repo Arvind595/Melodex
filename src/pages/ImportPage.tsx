@@ -68,8 +68,8 @@ export function ImportPage() {
   const controller = useRef<AbortController | null>(null)
 
   const parsed = useMemo(
-    () => parseImportText(text, settings.importOrder),
-    [text, settings.importOrder],
+    () => parseImportText(text, kind === 'artists' ? 'artist-only' : settings.importOrder),
+    [text, kind, settings.importOrder],
   )
   const done = rows.filter((r) => r.status === 'done' || r.status === 'error').length
   const remaining = rows.length - done

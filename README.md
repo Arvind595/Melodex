@@ -33,7 +33,7 @@ _Screenshots use sample data with generated cover images._
 
 ## Quick start
 
-You need [Node.js](https://nodejs.org) 20.19 or newer (22 recommended).
+You need [Node.js](https://nodejs.org) 22.22.2 or later in the 22.x line, 24.15.0 or later in the 24.x line, or 26.0.0 or later. CI uses Node.js 22.
 
 ```bash
 npm install

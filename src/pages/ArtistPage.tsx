@@ -43,18 +43,20 @@ import { getWikiSummary } from '../lib/wiki'
 /** Loads an artist's release groups page by page (100 per request). */
 function useDiscography(mbid: string) {
   const [pages, setPages] = useState<{
+    key: string
     mbid: string
     items: AlbumEntity[]
     total: number
     next?: number
+    error?: string
   }>({
+    key: '',
     mbid: '',
     items: [],
     total: 0,
   })
   const [offset, setOffset] = useState<{ mbid: string; value: number }>({ mbid, value: 0 })
   const [attempt, setAttempt] = useState(0)
-  const [error, setError] = useState<{ key: string; message: string } | null>(null)
   const requested = offset.mbid === mbid ? offset.value : 0
   const key = `${mbid}:${requested}:${attempt}`
 
@@ -63,31 +65,33 @@ function useDiscography(mbid: string) {
     const controller = new AbortController()
     browseArtistReleaseGroups(mbid, requested, { signal: controller.signal })
       .then((page) => {
+        if (controller.signal.aborted) return
         setPages((prev) => ({
+          key,
           mbid,
           items:
             requested === 0 || prev.mbid !== mbid ? page.items : [...prev.items, ...page.items],
           total: page.total,
           next: page.nextOffset,
         }))
-        setError(null)
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || isAbortError(err)) return
-        setError({ key, message: errorMessage(err) })
+        const error = errorMessage(err)
+        setPages((prev) =>
+          prev.mbid === mbid ? { ...prev, key, error } : { key, mbid, items: [], total: 0, error },
+        )
       })
     return () => controller.abort()
   }, [mbid, requested, attempt, key])
 
   const current = pages.mbid === mbid
-  const items = current ? pages.items : []
-  const loadedUpTo = current ? items.length : 0
   return {
-    items,
+    items: current ? pages.items : [],
     total: current ? pages.total : 0,
     next: current ? pages.next : undefined,
-    loading: !error && (!current || loadedUpTo < Math.min(requested + 1, pages.total || Infinity)),
-    error: error?.key === key ? error.message : undefined,
+    loading: !!mbid && pages.key !== key,
+    error: pages.key === key ? pages.error : undefined,
     loadMore: () => current && pages.next !== undefined && setOffset({ mbid, value: pages.next }),
     retry: () => setAttempt((n) => n + 1),
   }
@@ -280,28 +284,30 @@ export function ArtistPage() {
             </h2>
             {disco.loading && !disco.items.length ? (
               <CardSkeletons count={6} />
-            ) : disco.error && !disco.items.length ? (
-              <ErrorState message={disco.error} onRetry={disco.retry} />
             ) : sections.length === 0 ? (
-              <p className="muted">No releases on MusicBrainz yet.</p>
+              !disco.error && <p className="muted">No releases on MusicBrainz yet.</p>
             ) : (
               sections.map((s) => (
                 <DiscographySectionView key={s.title} title={s.title} albums={s.albums} />
               ))
             )}
-            {disco.next !== undefined && (
-              <div className="load-more">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={disco.loadMore}
-                  disabled={disco.loading}
-                >
-                  {disco.loading
-                    ? 'Loading'
-                    : `Load more releases (${disco.items.length} of ${disco.total})`}
-                </button>
-              </div>
+            {disco.error ? (
+              <ErrorState message={disco.error} onRetry={disco.retry} />
+            ) : (
+              disco.next !== undefined && (
+                <div className="load-more">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={disco.loadMore}
+                    disabled={disco.loading}
+                  >
+                    {disco.loading
+                      ? 'Loading'
+                      : `Load more releases (${disco.items.length} of ${disco.total})`}
+                  </button>
+                </div>
+              )
             )}
           </section>
         </div>

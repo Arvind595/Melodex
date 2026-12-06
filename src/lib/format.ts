@@ -20,14 +20,14 @@ export function formatTotalDuration(ms: number): string {
 }
 
 export function yearOf(date?: string | null): number | undefined {
-  if (!date) return undefined
+  if (typeof date !== 'string' || !date) return undefined
   const y = Number.parseInt(date.slice(0, 4), 10)
   return Number.isFinite(y) && y > 0 ? y : undefined
 }
 
 /** Formats a MusicBrainz partial date (YYYY, YYYY-MM or YYYY-MM-DD). */
 export function formatDate(date?: string | null): string {
-  if (!date) return ''
+  if (typeof date !== 'string' || !date) return ''
   const [y, m, d] = date.split('-')
   if (!m) return y
   const dt = new Date(Date.UTC(Number(y), Number(m) - 1, d ? Number(d) : 1))

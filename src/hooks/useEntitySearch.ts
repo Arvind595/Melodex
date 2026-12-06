@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorMessage, isAbortError } from '../lib/http'
-import { searchAlbums, searchArtists, searchSongs, type Page } from '../lib/musicbrainz/api'
+import {
+  searchAlbums,
+  searchArtists,
+  searchSongs,
+  type Page,
+  type SearchOptions,
+} from '../lib/musicbrainz/api'
 import type { BuiltQuery, SearchKind } from '../lib/musicbrainz/query'
 import type { AlbumEntity, ArtistEntity, SongEntity } from '../lib/types'
 
@@ -12,7 +18,7 @@ export type EntityFor<K extends SearchKind> = K extends 'recording'
 
 type Searcher<K extends SearchKind> = (
   input: string,
-  options: { limit: number; offset: number; signal: AbortSignal; artist?: string },
+  options: SearchOptions,
 ) => Promise<Page<EntityFor<K>>>
 
 const SEARCHERS = {
@@ -100,8 +106,8 @@ export function useEntitySearch<K extends SearchKind>(
     if (!controller || controller.signal.aborted) return
     if (state.id !== id || state.nextOffset === undefined || state.loadingMore) return
     const offset = state.nextOffset
-    setState((s) => ({ ...s, loadingMore: true }))
-    SEARCHERS[kind](text, { limit, offset, signal: controller.signal, artist })
+    setState((s) => ({ ...s, loadingMore: true, error: undefined }))
+    SEARCHERS[kind](text, { limit, offset, signal: controller.signal, artist, query: state.query })
       .then((page) => {
         if (controller.signal.aborted) return
         setState((s) =>
@@ -121,7 +127,7 @@ export function useEntitySearch<K extends SearchKind>(
           s.id === id ? { ...s, loadingMore: false, error: errorMessage(error) } : s,
         )
       })
-  }, [state.id, state.nextOffset, state.loadingMore, id, kind, text, limit, artist])
+  }, [state.id, state.nextOffset, state.loadingMore, state.query, id, kind, text, limit, artist])
 
   const retry = useCallback(() => setAttempt((n) => n + 1), [])
 

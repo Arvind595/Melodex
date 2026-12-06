@@ -1,17 +1,29 @@
+import Dexie from 'dexie'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { artistSearch, bohemianStudio, operaGroup, underPressure } from '../test/fixtures'
-import { createBackup, importBackup, parseBackup, sanitizeItem, toCsv, toPlainText } from './backup'
+import {
+  createBackup,
+  importBackup,
+  parseBackup,
+  sanitizeItem,
+  toCsv,
+  toPlainText,
+  type BackupFile,
+} from './backup'
 import {
   addTags,
   addToList,
   createList,
   deleteTag,
   moveInList,
+  removeFromList,
   removeItems,
   renameTag,
   restoreSnapshot,
+  saveEntities,
   saveEntity,
   updateItem,
+  updateList,
 } from './collection'
 import { db } from './db'
 import { mapArtist, mapRecording, mapReleaseGroup } from './musicbrainz/mappers'
@@ -62,16 +74,73 @@ describe('collection', () => {
     expect((await db.lists.get(list.id))?.itemKeys).toEqual([a.key, b.key])
   })
 
+  it('undoes library removal while preserving newer set and item edits', async () => {
+    const a = await saveEntity(song)
+    const b = await saveEntity(duet)
+    const c = await saveEntity(album)
+    const list = await createList('Original', '', [a.key, b.key])
+    const snapshot = await removeItems([a.key])
+    await addToList(list.id, [c.key])
+    await updateList(list.id, { name: 'Renamed' })
+    await saveEntity(song, { notes: 'A new edit' })
+
+    await restoreSnapshot(snapshot)
+
+    expect(await db.items.get(a.key)).toMatchObject({ notes: 'A new edit' })
+    expect(await db.lists.get(list.id)).toMatchObject({
+      name: 'Renamed',
+      itemKeys: [a.key, b.key, c.key],
+    })
+  })
+
+  it('undoes only the intended set removal and skips items deleted from the library', async () => {
+    const [a, b, c] = await saveEntities([song, duet, album])
+    const list = await createList('My set', '', [a, b, c])
+    const snapshot = await removeFromList(list.id, [a, c])
+    await removeFromList(list.id, [b])
+    await removeItems([c])
+
+    if (!snapshot) throw new Error('Expected a removal snapshot')
+    await restoreSnapshot(snapshot)
+    expect((await db.lists.get(list.id))?.itemKeys).toEqual([a])
+  })
+
+  it('tags both new and previously saved import matches and returns unique keys', async () => {
+    const existing = await saveEntity(song, { tags: ['original'] })
+    const keys = await saveEntities([song, duet, song], { tags: [' Imported '] })
+
+    expect(keys).toEqual([existing.key, `recording:${duet.mbid}`])
+    expect((await db.items.get(existing.key))?.tags).toEqual(['original', 'imported'])
+    expect((await db.items.get(keys[1]))?.tags).toEqual(['imported'])
+  })
+
   it('adds, reorders and dedupes list entries', async () => {
     const keys = (await Promise.all([saveEntity(song), saveEntity(duet), saveEntity(album)])).map(
       (i) => i.key,
     )
     const list = await createList('  ', 'desc')
     expect(list.name).toBe('Untitled set')
-    expect(await addToList(list.id, keys)).toBe(3)
+    expect(await addToList(list.id, [...keys, keys[0]])).toBe(3)
     expect(await addToList(list.id, [keys[0]])).toBe(0)
     await moveInList(list.id, 2, 0)
     expect((await db.lists.get(list.id))?.itemKeys).toEqual([keys[2], keys[0], keys[1]])
+  })
+
+  it('deduplicates existing set entries when upgrading the database', async () => {
+    await db.delete()
+    const legacy = new Dexie(db.name)
+    legacy.version(1).stores({
+      items: 'key, type, mbid, addedAt, updatedAt, rating, *tags',
+      lists: 'id, name, createdAt, updatedAt',
+      cache: 'key, expiresAt',
+    })
+    try {
+      await legacy.table('lists').put({ id: 'legacy', itemKeys: ['a', 'b', 'a', 'c', 'b'] })
+    } finally {
+      legacy.close()
+    }
+    await db.open()
+    expect((await db.lists.get('legacy'))?.itemKeys).toEqual(['a', 'b', 'c'])
   })
 
   it('renames and deletes tags everywhere', async () => {
@@ -150,6 +219,47 @@ describe('backup', () => {
         tags: [],
       })
       expect(result.backup.lists[0].itemKeys).toEqual(['a'])
+    }
+  })
+
+  it('rejects incomplete backups and preserves the library on an attempted replacement', async () => {
+    await saveEntity(song)
+    await createList('My set')
+    const header = { format: 'melodex-backup', version: 1 }
+    for (const data of [header, { ...header, items: [], lists: {} }, { ...header, lists: [] }]) {
+      expect(parseBackup(JSON.stringify(data))).toMatchObject({ ok: false })
+    }
+    expect(parseBackup(JSON.stringify({ ...header, items: [], lists: [] }))).toMatchObject({
+      ok: true,
+      skipped: 0,
+    })
+    await expect(importBackup(header as BackupFile, 'replace')).rejects.toThrow('incomplete')
+    expect(await db.items.count()).toBe(1)
+    expect(await db.lists.count()).toBe(1)
+  })
+
+  it('counts invalid sets as skipped entries', () => {
+    const result = parseBackup(
+      JSON.stringify({
+        format: 'melodex-backup',
+        version: 1,
+        items: [song],
+        lists: [{ id: 'bad', name: 'Missing its entries' }],
+      }),
+    )
+    expect(result).toMatchObject({ ok: true, skipped: 1, backup: { lists: [] } })
+  })
+
+  it('exports CSV with malformed dates from new backups or existing data', async () => {
+    const stored = await saveEntity(song)
+    const malformed = { ...stored, date: 2025 as unknown as string, addedAt: 1e30 }
+    const restored = sanitizeItem(malformed)
+    if (restored?.type !== 'recording') throw new Error('Expected a restored recording')
+    expect(restored).toMatchObject({ album: song.album, lengthMs: song.lengthMs })
+    expect(restored.date).toBeUndefined()
+    for (const item of [malformed, restored]) {
+      const row = toCsv([item]).split('\r\n')[1]
+      expect(row).toContain('Queen,A Night at the Opera,,5:54')
     }
   })
 

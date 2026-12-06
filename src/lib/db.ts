@@ -17,6 +17,15 @@ db.version(1).stores({
   cache: 'key, expiresAt',
 })
 
+db.version(2).upgrade((transaction) =>
+  transaction
+    .table<MusicList>('lists')
+    .toCollection()
+    .modify((list) => {
+      list.itemKeys = [...new Set(list.itemKeys)]
+    }),
+)
+
 /** Asks the browser not to evict the collection under storage pressure. */
 export async function requestPersistentStorage(): Promise<boolean> {
   try {

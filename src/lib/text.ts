@@ -96,16 +96,23 @@ export type LineOrder = 'artist-title' | 'title-artist'
  * Understands "Artist - Title", tab-separated columns, numbered lists,
  * bullet points and trailing durations like "(3:45)".
  */
-export function parseImportText(text: string, order: LineOrder = 'artist-title'): ParsedLine[] {
+export function parseImportText(
+  text: string,
+  order: LineOrder | 'artist-only' = 'artist-title',
+): ParsedLine[] {
   const out: ParsedLine[] = []
   for (const rawLine of text.split(/\r?\n/)) {
     const raw = rawLine.trim()
     if (!raw || raw.startsWith('#') || raw.startsWith('//')) continue
-    const line = raw
+    const entry = raw
       .replace(/^\d{1,3}[.)]\s+/, '')
       .replace(/^[-*•]\s+/, '')
-      .replace(/\s*[([]?\b\d{1,2}:\d{2}\b[)\]]?\s*$/, '')
       .trim()
+    if (order === 'artist-only') {
+      if (entry) out.push({ raw, title: entry })
+      continue
+    }
+    const line = entry.replace(/\s*[([]?\b\d{1,2}:\d{2}\b[)\]]?\s*$/, '').trim()
     if (!line) continue
     let parts: string[] | undefined
     if (line.includes('\t'))

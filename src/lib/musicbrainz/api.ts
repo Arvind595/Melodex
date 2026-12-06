@@ -63,6 +63,8 @@ export interface SearchOptions extends RequestOptions {
   limit?: number
   offset?: number
   artist?: string
+  /** Continue a previous page with its resolved query, including any fallback. */
+  query?: BuiltQuery
 }
 
 function nextOffset(offset: number, received: number, total: number): number | undefined {
@@ -75,8 +77,13 @@ async function runSearch<R extends { count: number }>(
   input: string,
   options: SearchOptions,
 ): Promise<{ data: R; query: BuiltQuery }> {
-  const { limit = 25, offset = 0, artist, ...request } = options
-  const query = buildSearchQuery(kind, input, { artist })
+  const {
+    limit = 25,
+    offset = 0,
+    artist,
+    query = buildSearchQuery(kind, input, { artist }),
+    ...request
+  } = options
   const data = await mbGet<R>(
     kind,
     { query: query.query, dismax: query.dismax ? 'true' : undefined, limit, offset },

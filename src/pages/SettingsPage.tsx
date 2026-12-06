@@ -355,7 +355,7 @@ function DataSection() {
   }
 
   const runImport = async (mode: 'merge' | 'replace') => {
-    if (!pending) return
+    if (!pending || (mode === 'replace' && pending.skipped > 0)) return
     const summary = await importBackup(pending.backup, mode, applySettings)
     setPending(null)
     toast({
@@ -487,7 +487,7 @@ function DataSection() {
                 : ''}
               .
               {pending.skipped > 0 &&
-                ` ${plural(pending.skipped, 'entry', 'entries')} could not be read and will be skipped.`}
+                ` ${plural(pending.skipped, 'entry', 'entries')} could not be read. Merge to import the readable entries.`}
             </p>
           )
         }
@@ -496,6 +496,7 @@ function DataSection() {
             <button
               type="button"
               className="btn btn--ghost btn--danger"
+              disabled={pending !== null && pending.skipped > 0}
               onClick={() => void runImport('replace')}
             >
               Replace my library
